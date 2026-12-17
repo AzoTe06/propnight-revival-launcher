@@ -11,7 +11,7 @@
     <RootNamespace>PropnightRevival</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>2.0.32</Version>
+    <Version>2.0.130</Version>
     <Product>Propnight Revival Launcher</Product>
     <!-- the file's details (Properties > Details): who makes it and what it is -->
     <Company>Propnight Revival</Company>
@@ -23,11 +23,14 @@
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
     <PathMap>$(MSBuildProjectDirectory)=.</PathMap>
+    <!-- no git commit in the version ("2.0.130+4511b0a"): the public repository's copy builds the same exe -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <WebView2Dir>$(NuGetPackageRoot)microsoft.web.webview2\1.0.4258.31\</WebView2Dir>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="System.IO.Compression" />
     <Reference Include="System.Net.Http" />
+    <Reference Include="System.Management" />
     <Reference Include="System.Security" />
     <Reference Include="System.Web.Extensions" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4258.31" />
@@ -39,6 +42,10 @@
     <EmbeddedResource Include="ui\cast.html" LogicalName="PropnightRevival.ui.cast.html" />
     <EmbeddedResource Include="ui\sounds\message.wav" LogicalName="PropnightRevival.ui.sounds.message.wav" />
     <EmbeddedResource Include="ui\sounds\vote.wav" LogicalName="PropnightRevival.ui.sounds.vote.wav" />
+    <!-- the patch notes' fonts (Manrope, Anton, Oswald's Cyrillic: SIL OFL 1.1, their licences with them), put in the page by ShellForm.ReadUi -->
+    <EmbeddedResource Include="ui\fonts\*.woff2" LogicalName="PropnightRevival.ui.fonts.%(Filename).woff2" />
+    <EmbeddedResource Include="ui\fonts\OFL-*.txt" LogicalName="PropnightRevival.ui.fonts.%(Filename).txt" />
+    <EmbeddedResource Include="ui\fonts\LICENSE-*.txt" LogicalName="PropnightRevival.ui.fonts.%(Filename).txt" />
     <EmbeddedResource Include="ui\i18n\*.json" Exclude="ui\i18n\source.json" LogicalName="PropnightRevival.ui.i18n.%(Filename).json" />
     <EmbeddedResource Include="$(WebView2Dir)lib\net462\Microsoft.Web.WebView2.Core.dll" LogicalName="PropnightRevival.deps.Microsoft.Web.WebView2.Core.dll" />
     <EmbeddedResource Include="$(WebView2Dir)lib\net462\Microsoft.Web.WebView2.WinForms.dll" LogicalName="PropnightRevival.deps.Microsoft.Web.WebView2.WinForms.dll" />

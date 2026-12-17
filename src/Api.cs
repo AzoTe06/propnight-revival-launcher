@@ -39,10 +39,116 @@ namespace PropnightRevival
             // .NET Framework allows 2 connections per server by default: the friends long poll holds one
             // for up to 20 s, and the update check, presence and profile calls (same server) queued behind it
             ServicePointManager.DefaultConnectionLimit = 16;
+            // no proxy auto-detection (WPAD) unless a proxy is set: after a PC start it held the first calls 15-30 s
+            // (2026-12-17: the sign-in stayed 16-29 s at the day's first launch, wpad lookups timing out on each adapter)
+            if (!ProxySet()) WebRequest.DefaultWebProxy = new WebProxy();
             Http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
             Http.DefaultRequestHeaders.UserAgent.ParseAdd("PropnightRevivalLauncher/" + Config.Version);
             var machine = MachineId();
             if (machine != null) Http.DefaultRequestHeaders.Add("X-Revival-Machine", machine);
+            Task.Run(() => hardware = HardwareIds());   // WMI can take a second: never on the start's path
+        }
+
+        /// <summary>A manual proxy or a PAC script in Windows' settings (those are kept).</summary>
+        static bool ProxySet()
+        {
+            try
+            {
+                using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings"))
+                    return k != null && ((k.GetValue("ProxyEnable") is int on && on != 0) || !string.IsNullOrWhiteSpace(k.GetValue("AutoConfigURL") as string));
+            }
+            catch { return true; }
+        }
+
+        // "i=<hash>;u=<hash>;b=<hash>;d=<hash>" (HardwareIds), sent with every call once read; null until then or when none could be read
+        static volatile string hardware;
+
+        /// <summary>
+        /// This PC, for the staff (admin › Linked accounts) and one vote per PC: SHA-256s of this launcher's id (i, InstallId),
+        /// the motherboard's UUID (u), its serial (b) and the system disk's serial (d), never the values. Cloned Windows
+        /// installs share the MachineGuid, not these. Placeholder values (all zeros, "To be filled by O.E.M." ...) are left out.
+        /// </summary>
+        static string HardwareIds()
+        {
+            var parts = new List<string>();
+            try
+            {
+                var id = InstallId();
+                if (id != null)
+                    using (var sha = System.Security.Cryptography.SHA256.Create())
+                        parts.Add("i=" + string.Concat(sha.ComputeHash(Encoding.UTF8.GetBytes("propnight-revival-install:" + id)).Select(b => b.ToString("x2"))));
+            }
+            catch { }
+            void Add(string kind, string value)
+            {
+                value = (value ?? "").Trim();
+                if (!Real(value)) return;
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                    parts.Add(kind + "=" + string.Concat(sha.ComputeHash(Encoding.UTF8.GetBytes("propnight-revival-hw:" + kind + ":" + value.ToUpperInvariant())).Select(b => b.ToString("x2"))));
+            }
+            try { Add("u", Wmi("SELECT UUID FROM Win32_ComputerSystemProduct", "UUID")); } catch { }
+            try { Add("b", Wmi("SELECT SerialNumber FROM Win32_BaseBoard", "SerialNumber")); } catch { }
+            try { Add("d", SystemDiskSerial()); } catch { }
+            return parts.Count > 0 ? string.Join(";", parts) : null;
+        }
+
+        static string Wmi(string query, string property)
+        {
+            using (var searcher = new System.Management.ManagementObjectSearcher(query))
+            using (var results = searcher.Get())
+                foreach (System.Management.ManagementObject o in results)
+                    using (o) { var v = o[property]?.ToString(); if (!string.IsNullOrWhiteSpace(v)) return v; }
+            return null;
+        }
+
+        /// <summary>The serial of the disk Windows is on (C: → its partition → its disk).</summary>
+        static string SystemDiskSerial()
+        {
+            var drive = (Environment.GetEnvironmentVariable("SystemDrive") ?? "C:").TrimEnd('\\');
+            using (var parts = new System.Management.ManagementObjectSearcher($"ASSOCIATORS OF {{Win32_LogicalDisk.DeviceID='{drive}'}} WHERE AssocClass=Win32_LogicalDiskToPartition"))
+            using (var partList = parts.Get())
+                foreach (System.Management.ManagementObject partition in partList)
+                    using (partition)
+                    using (var disks = new System.Management.ManagementObjectSearcher($"ASSOCIATORS OF {{Win32_DiskPartition.DeviceID='{partition["DeviceID"]}'}} WHERE AssocClass=Win32_DiskDriveToDiskPartition"))
+                    using (var diskList = disks.Get())
+                        foreach (System.Management.ManagementObject disk in diskList)
+                            using (disk) { var serial = disk["SerialNumber"]?.ToString(); if (!string.IsNullOrWhiteSpace(serial)) return serial; }
+            return null;
+        }
+
+        /// <summary>A real serial, not a maker's placeholder (the same on thousands of PCs).</summary>
+        static bool Real(string v)
+        {
+            if (v.Length < 4) return false;
+            var s = v.ToUpperInvariant();
+            // NVMe serials come as "0000_0000_0000_0001." (EUI-64): separators out before the checks
+            var bare = new string(s.Where(char.IsLetterOrDigit).ToArray());
+            if (bare.Length < 4 || bare.All(c => c == bare[0])) return false;   // 0000..., FFFF..., xxxx...
+            if (bare.TrimStart('0').Length <= 2) return false;                   // 0000_0000_0000_0001
+            if ("01234567890123456789".Contains(bare) || "12345678901234567890".Contains(bare) || bare == "03000200040005000006000700080009"
+                || bare == "BSN12345678901234567" || bare == "MB1234567890" || bare == "ABCDEF" || bare == "123490EN400015") return false;
+            foreach (var w in new[] { "O.E.M", "OEM", "DEFAULT", "TO BE FILLED", "NOT APPLICABLE", "NOT SPECIFIED", "NONE", "N/A", "SERIAL", "SYSTEM PRODUCT",
+                "INVALID", "UNKNOWN", "EMPTY", "BASE BOARD", "BASEBOARD", "STANDARD", "XXXX", "FILLED BY", "CHASSIS" })
+                if (s.Contains(w)) return false;
+            return true;
+        }
+
+        /// <summary>
+        /// This launcher's id: random, made at its first start, kept for this Windows user in the registry and in the local
+        /// app data (one restores the other). null when neither can be read or written.
+        /// </summary>
+        static string InstallId()
+        {
+            const string KeyPath = @"Software\PropnightRevival", Name = "Install";
+            var file = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PropnightRevival", "install.id");
+            bool Ok(string v) => v != null && v.Length == 32 && v.All(Uri.IsHexDigit);
+            string fromReg = null, fromFile = null;
+            try { using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(KeyPath)) fromReg = (k?.GetValue(Name) as string)?.Trim().ToLowerInvariant(); } catch { }
+            try { if (System.IO.File.Exists(file)) fromFile = System.IO.File.ReadAllText(file).Trim().ToLowerInvariant(); } catch { }
+            var id = Ok(fromReg) ? fromReg : Ok(fromFile) ? fromFile : Guid.NewGuid().ToString("N");
+            if (id != fromReg) try { using (var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(KeyPath)) k.SetValue(Name, id); } catch { }
+            if (id != fromFile) try { System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(file)); System.IO.File.WriteAllText(file, id); } catch { }
+            return id;
         }
 
         /// <summary>
@@ -74,6 +180,8 @@ namespace PropnightRevival
             using (var req = new HttpRequestMessage(method, Config.Api + path))
             {
                 if (Token != null) req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", Token);
+                var hw = hardware;
+                if (hw != null) req.Headers.TryAddWithoutValidation("X-Revival-Hw", hw);
                 if (body != null) req.Content = new StringContent(Json.Write(body), Encoding.UTF8, "application/json");
                 using (var resp = await Http.SendAsync(req).ConfigureAwait(false))
                 {
@@ -137,10 +245,16 @@ namespace PropnightRevival
         public Task<Dictionary<string, object>> GetProfile(bool final) => Send(HttpMethod.Get, "/revival/profile?final=" + (final ? 1 : 0));
         public Task<Dictionary<string, object>> PostReport(Dictionary<string, object> report) => Send(HttpMethod.Post, "/revival/report", report);
         /// <summary>Discord sign-in page that links this account (Verified role on the Discord server).</summary>
-        public Task<Dictionary<string, object>> DiscordLink() => Send(HttpMethod.Post, "/revival/discord/link", new Dictionary<string, object>());
+        public Task<Dictionary<string, object>> DiscordLink(bool rules = false) => Send(HttpMethod.Post, "/revival/discord/link",
+            new Dictionary<string, object> { ["rules"] = rules });
+        /// <summary>The Discord window (top bar): {enabled, linked, joined, member, invite, online, members, version, rules, giveaways}.</summary>
+        public Task<Dictionary<string, object>> DiscordInfo() => Send(HttpMethod.Post, "/revival/discord/info", new Dictionary<string, object>());
+        /// <summary>The rules accepted: {ok} (the member role given), or {needLink} (Discord's sign-in: joined with the roles).</summary>
+        public Task<Dictionary<string, object>> DiscordMember(long version) => Send(HttpMethod.Post, "/revival/discord/member",
+            new Dictionary<string, object> { ["version"] = version });
         /// <summary>The published patch notes this account sees (admin › Patch notes): {notes: [the manifest's note format]}.</summary>
         /// <summary>The patch notes this player sees, in this language when translated (English otherwise).</summary>
-        public Task<Dictionary<string, object>> PatchNotes(string lang = "en") => Send(HttpMethod.Get, "/revival/patchnotes" + (lang != "en" ? "?lang=" + lang : ""));
+        public Task<Dictionary<string, object>> PatchNotes(string lang = "en") => Send(HttpMethod.Get, "/revival/patchnotes?v=2" + (lang != "en" ? "&lang=" + lang : ""));   // v=2: sections and cards (news v3)
         public Task<Dictionary<string, object>> PostMatch(Dictionary<string, object> match) => Send(HttpMethod.Post, "/revival/match", match);
         /// <summary>category: game | crash | launcher | other; logs: zip (BugReport.CollectLogs) or null; clipSizes: the clips that follow
         /// (UploadClip to /revival/report-clip, one per ticket of the answer's tickets);
@@ -306,11 +420,13 @@ namespace PropnightRevival
             Send(HttpMethod.Post, "/revival/tamper", new Dictionary<string, object> { ["files"] = files, ["stage"] = stage });
 
         public Task<Dictionary<string, object>> Presence(bool game, bool launched, string role, string server, string build, string channel,
-            List<string> classicPacks, Dictionary<string, int> pings, bool away = false) =>
+            List<string> classicPacks, Dictionary<string, int> pings, bool away = false, List<string> communityPacks = null) =>
             Send(HttpMethod.Post, "/revival/presence", new Dictionary<string, object> { ["game"] = game, ["launched"] = launched, ["role"] = role, ["away"] = away,
                 ["server"] = server, ["build"] = build,
                 // classicMaps: any classic map pack (servers before the split, 2026-10-30); classicPacks: which ones
                 ["channel"] = channel, ["classicMaps"] = classicPacks.Count > 0, ["classicPacks"] = classicPacks, ["pings"] = pings,
+                // the community map packs installed (2.0.63: a group's map vote offers the maps every member has)
+                ["communityPacks"] = communityPacks ?? new List<string>(),
                 // what this launcher handles (server: friends.mjs featuresOf): the quick play offer of a far game; "watch": it
                 // sends the mod's anti-cheat summary (a game it started that sends none is a silent witness, watch.mjs)
                 // "resume": it passes on the match resume orders (1.56.2+, ShellForm resumeOrder)

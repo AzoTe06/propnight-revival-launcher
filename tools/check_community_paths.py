@@ -14,7 +14,7 @@ if not m:
 path_re = re.compile(m.group(1).replace('""', '"'))
 
 ok = [
-    "/revival/suggestions", "/revival/suggestion/vote", "/revival/polls", "/revival/notifications/read", "/revival/matches",
+    "/revival/suggestions", "/revival/suggestion/vote", "/revival/polls", "/revival/feedback", "/revival/feedback/answer", "/revival/feedback/skip", "/revival/notifications/read", "/revival/matches",
     "/revival/match?ref=m%3Aabc-12", "/revival/social/profile", "/revival/lfg", "/revival/lfg/post", "/revival/lfg/close", "/revival/lfg/ask",
     "/revival/lfg/cancel", "/revival/lfg/answer", "/revival/lobby/create", "/revival/lobby/pick", "/revival/lobby/vote", "/revival/lobby/leave", "/revival/social/profile?u=Player_1", "/revival/social/avatars?u=Player_1", "/revival/messages?with=Player_1", "/revival/crews", "/revival/crews/mine", "/revival/crews/board", "/revival/crews/create", "/revival/crews/invite-answer", "/revival/crew?id=12", "/revival/messages/send", "/revival/messages/read", "/revival/messages/mute", "/revival/messages/report", "/revival/messages/typing", "/revival/social/avatars?u=A%2Cb-2%2CC_3", "/revival/social/profile/edit",
     "/revival/player/report", "/revival/friends/request-squad", "/revival/friends/request-name",

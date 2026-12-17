@@ -260,7 +260,7 @@ namespace PropnightRevival
         public static void SetTheme(string theme) =>
             ThemeAccent = theme == "blue" ? Color.FromArgb(0x3B, 0x82, 0xF6) : theme == "violet" ? Color.FromArgb(0x8B, 0x5C, 0xF6)
                 : theme == "orange" ? Color.FromArgb(0xF9, 0x73, 0x16) : theme == "green" ? Color.FromArgb(0x22, 0xC5, 0x5E)
-                : theme == "light" ? Color.FromArgb(0xD9, 0x2D, 0x3A) : Color.FromArgb(0xEF, 0x45, 0x50);
+                : theme == "light" ? Color.FromArgb(0xD9, 0x2D, 0x3A) : theme == "xmas" ? Color.FromArgb(0xE0, 0x41, 0x4A) : Color.FromArgb(0xEF, 0x45, 0x50);
 
         public void Push(bool full)
         {
@@ -755,7 +755,8 @@ namespace PropnightRevival
             {
                 var s = scale;
                 var buttons = item.Accept != null;
-                var w = (int)(320 * s); var h = (int)((buttons ? 88 : 48) * s);
+                var second = !buttons && !string.IsNullOrEmpty(item.Sub);   // a line under it (the mod's notices)
+                var w = (int)(320 * s); var h = (int)((buttons ? 88 : second ? 78 : 48) * s);
                 var bmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
                 using (var g = Graphics.FromImage(bmp))
                 using (var name = new Font("Segoe UI Semibold", (float)Math.Round(15 * s), GraphicsUnit.Pixel))
@@ -796,7 +797,14 @@ namespace PropnightRevival
                         using (var f = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center })
                             g.DrawString(item.Sub ?? "Shift + Tab", small, b, new RectangleF(laterBox.Right, by, w - 12 * s - laterBox.Right, bh), f);
                     }
-                    else { acceptBox = laterBox = RectangleF.Empty; }
+                    else
+                    {
+                        acceptBox = laterBox = RectangleF.Empty;
+                        if (second)
+                            using (var b = new SolidBrush(Muted))
+                            using (var f = new StringFormat { Trimming = StringTrimming.EllipsisWord })
+                                g.DrawString(item.Sub, small, b, new RectangleF(x, 40 * s, w - x - 12 * s, 32 * s), f);
+                    }
                 }
                 return bmp;
             }

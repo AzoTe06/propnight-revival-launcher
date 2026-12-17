@@ -11,7 +11,7 @@ namespace PropnightRevival
     /// Logs attached to a bug report (Settings > Report a bug): the end of the launcher's log,
     /// the mod's log (UE4SS.log), the game's log (%LOCALAPPDATA%\Propnight\Saved), the newest crash report of the last 2 days
     /// with its minidump (the stack of a native crash: the only way to see where the game itself failed) and the game closings
-    /// Windows recorded, zipped. The mod log of the session before is added (the launcher keeps it at PLAY). Tails shrink
+    /// Windows recorded, zipped. The mod logs of the 3 sessions before are added (the launcher keeps them at PLAY). Tails shrink
     /// until the zip fits the server's limit (4 MB); a minidump that cannot fit is left out.
     /// </summary>
     static class BugReport
@@ -42,6 +42,8 @@ namespace PropnightRevival
                         var win64 = GameInstall.Win64(root);
                         Add(zip, "UE4SS.log", Path.Combine(win64, "UE4SS.log"), tail);
                         Add(zip, "UE4SS-previous.log", Path.Combine(win64, "UE4SS-previous.log"), tail);   // the session before
+                        Add(zip, "UE4SS-previous-2.log", Path.Combine(win64, "UE4SS-previous-2.log"), tail / 2);   // and the two before it
+                        Add(zip, "UE4SS-previous-3.log", Path.Combine(win64, "UE4SS-previous-3.log"), tail / 2);
                         // the game writes to %LOCALAPPDATA%\Propnight\Saved (older builds: next to the exe): the folder whose
                         // Propnight.log is the newest (bug 143 came without it); none found: where it was looked for
                         var places = new[] { Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Propnight", "Saved"),

@@ -16,7 +16,7 @@ namespace PropnightRevival
     /// Borderless window hosting the HTML interface (ui/index.html, embedded) in WebView2.
     /// The page sends commands ({cmd: ...}); the window answers with state updates and toasts.
     /// </summary>
-    class ShellForm : Form
+    partial class ShellForm : Form
     {
         // the message sound (ui/sounds/message.wav, Sounds.cs) for invites and friend requests: once each, not for those already
         // there at sign-in (invitesPrimed); the pre-lobby invites (from|at) and friend requests (name) seen
@@ -242,9 +242,31 @@ namespace PropnightRevival
             core.Settings.IsZoomControlEnabled = false;
             core.Settings.AreBrowserAcceleratorKeysEnabled = false;
             core.NewWindowRequested += (s, e) => e.Handled = true;
-            core.NavigationStarting += (s, e) => { if (!e.Uri.StartsWith("data:") && e.Uri != "about:blank") e.Cancel = true; };
+            core.NavigationStarting += (s, e) => { if (!e.Uri.StartsWith("data:") && e.Uri != "about:blank" && e.Uri != UiUrl) e.Cancel = true; };
             core.WebMessageReceived += async (s, e) => await OnMessage(Json.Parse(e.WebMessageAsJson));
-            web.NavigateToString(ReadUi());
+            // the patch notes' fonts come from the exe through this address: inlined in the page they made it too big for
+            // NavigateToString (2.0.33: "Value does not fall within the expected range")
+            core.AddWebResourceRequestedFilter(FontHost + "*", CoreWebView2WebResourceContext.All);
+            core.WebResourceRequested += (s, e) =>
+            {
+                // the page itself (2.0.37): NavigateToString refused it with a big dictionary (Russian, 2.0.36)
+                if (e.Request.Uri == UiUrl)
+                {
+                    var page = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(ReadUi()));
+                    e.Response = core.Environment.CreateWebResourceResponse(page, 200, "OK", "Content-Type: text/html; charset=utf-8");
+                    return;
+                }
+                var name = e.Request.Uri.Substring(FontHost.Length);
+                if (name.IndexOfAny(new[] { '/', '\\', '?' }) >= 0 || !name.EndsWith(".woff2")) return;
+                var stream = typeof(ShellForm).Assembly.GetManifestResourceStream("PropnightRevival.ui.fonts." + name);
+                if (stream == null) return;
+                var bytes = new MemoryStream();
+                using (stream) stream.CopyTo(bytes);
+                bytes.Position = 0;
+                e.Response = core.Environment.CreateWebResourceResponse(bytes, 200, "OK",
+                    "Content-Type: font/woff2\r\nAccess-Control-Allow-Origin: *");
+            };
+            core.Navigate(UiUrl);
             // development aid: PROPNIGHT_LAUNCHER_SCREENSHOT=<png path> captures the page after a few seconds
             var shot = Environment.GetEnvironmentVariable("PROPNIGHT_LAUNCHER_SCREENSHOT");
             if (!string.IsNullOrEmpty(shot))
@@ -387,9 +409,48 @@ namespace PropnightRevival
             {
                 var page = reader.ReadToEnd();
                 var dict = ReadDictionary(UiLanguage());
+                page = page.Replace("/*NOTE_FONTS*/", NoteFonts(UiLanguage()));
                 return dict == null ? page : page.Replace("/*I18N_DICT*/null", dict);
             }
         }
+
+        /// <summary>The patch notes' fonts (ui/fonts, embedded) as @font-face rules pointing at FontHost (served from the exe):
+        /// Manrope for the text, Anton for the titles, the Cyrillic ones (Oswald's for the titles, as the site) only for
+        /// Russian. Their licences (SIL OFL 1.1) go with them.</summary>
+        static string NoteFonts(string lang)
+        {
+            const string latin = "U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD";
+            const string latinExt = "U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF";
+            const string cyrillic = "U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116";
+            var fonts = new List<string[]> { new[] { "Manrope", "manrope-latin", "400 800", latin }, new[] { "Anton", "anton-latin", "400", latin } };
+            if (lang == "pl" || lang == "tr")
+            {
+                fonts.Add(new[] { "Manrope", "manrope-latin-ext", "400 800", latinExt });
+                fonts.Add(new[] { "Anton", "anton-latin-ext", "400", latinExt });
+            }
+            if (lang == "ru")
+            {
+                fonts.Add(new[] { "Manrope", "manrope-cyrillic", "400 800", cyrillic });
+                fonts.Add(new[] { "Anton", "oswald-cyrillic", "400", cyrillic });
+            }
+            var css = new System.Text.StringBuilder();
+            var asm = typeof(ShellForm).Assembly;
+            foreach (var name in new[] { "Manrope", "Anton", "Oswald" })
+                using (var stream = asm.GetManifestResourceStream("PropnightRevival.ui.fonts.OFL-" + name + ".txt"))
+                    if (stream != null)
+                        using (var reader = new StreamReader(stream, System.Text.Encoding.UTF8))
+                            css.Append("/* ").Append(reader.ReadToEnd().Replace("*/", "* /")).Append(" */\n");
+            foreach (var f in fonts)
+                css.Append("@font-face{font-family:\"").Append(f[0]).Append("\";font-style:normal;font-weight:").Append(f[2])
+                   .Append(";font-display:swap;src:url(\"").Append(FontHost).Append(f[1]).Append(".woff2\") format(\"woff2\");unicode-range:")
+                   .Append(f[3]).Append("}\n");
+            return css.ToString();
+        }
+
+        /// <summary>Where the page loads the fonts from: answered from the exe by WebResourceRequested (InitWebView).</summary>
+        const string FontHost = "https://revival-fonts.local/";
+        /// <summary>The page's address, answered from the exe the same way (ReadUi).</summary>
+        const string UiUrl = FontHost + "launcher.html";
 
         // ---- the launcher's languages (Settings > Game > Language): Windows' own when it is one of them, else English
         static readonly string[] Languages = { "en", "fr", "ru", "es", "de", "it", "pt-BR", "pl", "tr", "sv", "ko", "ja", "zh-CN", "zh-TW" };
@@ -452,6 +513,14 @@ namespace PropnightRevival
                         if (number.Length > 0 && number.Length < 12 && number.All(char.IsDigit)) { Clipboard.SetText("#" + number); Toast("good", $"#{number} copied", "Paste it to the support team on Discord."); }
                         break;
                     case "openDiscord": Process.Start(new ProcessStartInfo(DiscordInvite) { UseShellExecute = true }); break;
+                    case "openDiscordUrl":   // a giveaway's message (the Discord window): Discord's own links only
+                    {
+                        var url = m.Str("url") ?? "";
+                        if (url.StartsWith("https://discord.com/channels/")) Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                        break;
+                    }
+                    case "discordInfo": await DiscordInfo(); break;
+                    case "discordJoin": await DiscordJoin(m.Long("version")); break;
                     // a profile's page on the site (/u/<name>, the player turned it on): copied; Share also opens Discord to paste it
                     case "appLink":
                         var appLink = m.Str("link") ?? "";
@@ -523,11 +592,15 @@ namespace PropnightRevival
                         var siteLang = UiLanguage();
                         Process.Start(new ProcessStartInfo("https://propnightrevival.online/" + (Array.IndexOf(SiteLanguages, siteLang) < 0 ? "" : siteLang + "/") + "#files") { UseShellExecute = true });
                         break;
+                    // the splash while the server cannot be reached: the status page (apart from the VPS), in the launcher's language
+                    case "retrySignIn": retryNow?.TrySetResult(true); break;
+                    case "openStatus": Process.Start(new ProcessStartInfo(StatusPage + "/?lang=" + UiLanguage()) { UseShellExecute = true }); break;
                     case "updateLauncher": await UpdateLauncher(); break;
                     case "play": await Play(); break;
                     case "warnSeen": await WarningSeen(m.Long("id")); break;
                     case "serversTab":
-                        if (m.Bool("on")) { serversTimer.Start(); await RefreshServers(); } else serversTimer.Stop();
+                        serversTabOn = m.Bool("on");
+                        if (serversTabOn) { serversTimer.Start(); await RefreshServers(); } else if (!gameBrowserOpen) serversTimer.Stop();
                         break;
                     case "friend": await FriendAction(m.Str("action"), m.Str("username"), m.Str("code")); break;
                     case "hostPublic": await HostPublic(m.Str("role")); break;
@@ -590,6 +663,17 @@ namespace PropnightRevival
                         settings.Save();
                         Log.Write("minimize on play: " + (settings.MinimizeOnPlay ? "on" : "off"));
                         State(new Dictionary<string, object> { ["minimizeOnPlay"] = settings.MinimizeOnPlay });
+                        break;
+                    case "closeGame":
+                        {
+                            var root = settings.GameRoot;
+                            if (!GameInstall.IsGameRoot(root)) break;
+                            if (playing) PlayButton("play", "CLOSING", "Closing the game…", -1, true, true);
+                            var closed = await Task.Run(() => GameInstall.CloseGames(root));
+                            Log.Write("game closed from the launcher: " + closed);
+                            if (closed == 0) { Toast("warn", "Nothing to close", "The game is already closed."); if (playing) ShowCloseNow(); }
+                            else if (!playing) Toast("good", "Game closed", "Press PLAY to start it again.");
+                        }
                         break;
                     case "dx11On": SetDx11(true); Toast("good", "DirectX 11 on", "The game starts with DirectX 11 from now on: press PLAY."); break;
                     case "discordLink": await LinkDiscord(); break;
@@ -660,6 +744,14 @@ namespace PropnightRevival
                 if (InvokeRequired) BeginInvoke(show); else show();
             }
         }
+        /// <summary>What a planned file downloads: the whole file, or only the changes of one rebuilt from the paks on the disk
+        /// (manifest "assemble".download, release/pakdelta.py).</summary>
+        static long DownloadOf(Dictionary<string, object> f)
+        {
+            var a = f.Obj("assemble");
+            return a == null ? f.Long("size") : a.ContainsKey("download") ? a.Long("download") : 0;
+        }
+
         void PlayButton(string kind, string title, string sub, double? progress = null, bool busy = false, bool disabled = false) =>
             State(new Dictionary<string, object> { ["play"] = new Dictionary<string, object> {
                 ["kind"] = kind, ["title"] = title, ["sub"] = sub, ["progress"] = progress, ["busy"] = busy, ["disabled"] = disabled } });
@@ -689,8 +781,17 @@ namespace PropnightRevival
             else if (gamePlan == null) PlayButton("play", "PLAY", "Checking for updates…", -1, true, true);
             else if (gamePlan.Count > 0)
             {
-                var mb = gamePlan.Sum(f => f.Long("size")) / 1e6;
-                PlayButton("update", "Game update", $"{gamePlan.Count} file{(gamePlan.Count == 1 ? "" : "s")} to download ({mb:0.#} MB). The game starts with PLAY afterwards.");
+                // files the update rebuilds from the paks already on the disk (Updater.Assemble): nothing to download
+                var rebuilt = gamePlan.Where(f => f.Obj("assemble") != null).ToList();
+                var fetched = gamePlan.Where(f => DownloadOf(f) > 0).ToList();   // whole files, and the changes of rebuilt ones
+                var mb = gamePlan.Sum(DownloadOf) / 1e6;
+                var rmb = rebuilt.Sum(f => f.Long("size")) / 1e6;
+                if (fetched.Count == 0)
+                    PlayButton("rebuild", "Rebuild game files", $"{rebuilt.Count} file{(rebuilt.Count == 1 ? "" : "s")} rebuilt from the files you already have ({rmb:0.#} MB), nothing to download. The game starts with PLAY afterwards.");
+                else if (rebuilt.Count > 0)
+                    PlayButton("update", "Game update", $"{fetched.Count} file{(fetched.Count == 1 ? "" : "s")} to download ({mb:0.#} MB), {rebuilt.Count} rebuilt from your files ({rmb:0.#} MB). The game starts with PLAY afterwards.");
+                else
+                    PlayButton("update", "Game update", $"{gamePlan.Count} file{(gamePlan.Count == 1 ? "" : "s")} to download ({mb:0.#} MB). The game starts with PLAY afterwards.");
             }
             else if (exePatchPending) PlayButton("play", "PLAY", "A game fix is ready: Propnight.exe is patched when you press PLAY.");
             else PlayButton("play", "PLAY", "Everything is up to date.");
@@ -749,7 +850,7 @@ namespace PropnightRevival
         {
             State(new Dictionary<string, object> { ["update"] = new Dictionary<string, object> {
                 ["checking"] = checking, ["error"] = error, ["launcher"] = launcherUpdate, ["launcherUpdating"] = updatingLauncher, ["version"] = manifestVersion,
-                ["gameBytes"] = gamePlan?.Sum(f => f.Long("size")) ?? 0 } });
+                ["gameBytes"] = gamePlan?.Sum(DownloadOf) ?? 0 } });
         }
 
         // ---- flow
@@ -765,11 +866,21 @@ namespace PropnightRevival
                 var steam = Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam", "SteamPath", null) as string;
                 var cache = steam == null ? null : Path.Combine(steam.Replace('/', '\\'), "appcache", "librarycache");
                 if (cache == null || !Directory.Exists(cache)) return art;
-                string Find(params string[] names) => names.SelectMany(n =>
-                        Directory.EnumerateFiles(cache, "*", SearchOption.AllDirectories)
-                            .Where(f => f.IndexOf("1549180", StringComparison.Ordinal) >= 0 && Path.GetFileName(f).Equals(n, StringComparison.OrdinalIgnoreCase)))
-                    .FirstOrDefault()
-                    ?? Directory.EnumerateFiles(cache, "1549180_" + names[0]).FirstOrDefault();
+                // the game's own folder (librarycache\1549180\, its files or one folder below), else the old flat names
+                // (1549180_<name>); never the whole cache: thousands of files on a big library held the sign-in (bug 2026-12-15)
+                var own = Path.Combine(cache, "1549180");
+                string Find(string name)
+                {
+                    if (Directory.Exists(own))
+                    {
+                        var direct = Path.Combine(own, name);
+                        if (File.Exists(direct)) return direct;
+                        foreach (var dir in Directory.EnumerateDirectories(own))
+                            if (File.Exists(Path.Combine(dir, name))) return Path.Combine(dir, name);
+                    }
+                    var flat = Path.Combine(cache, "1549180_" + name);
+                    return File.Exists(flat) ? flat : null;
+                }
                 string DataUri(string path, string mime) => path == null ? null : $"data:{mime};base64," + Convert.ToBase64String(File.ReadAllBytes(path));
                 var hero = Find("library_hero.jpg");
                 var logo = Find("logo.png");
@@ -780,11 +891,19 @@ namespace PropnightRevival
             return art;
         }
 
+        async Task ShowLocalArt()
+        {
+            var watch = Stopwatch.StartNew();
+            var art = await Task.Run(() => LocalArt());
+            if (watch.ElapsedMilliseconds > 500) Log.Write($"startup: Steam pictures read in {watch.ElapsedMilliseconds} ms");
+            if (art.Count > 0) State(art);
+        }
+
         async Task Startup()
         {
             State(new Dictionary<string, object> { ["launcherVersion"] = Config.Version, ["splash"] = "Signing in…", ["maximized"] = WindowState == FormWindowState.Maximized });
-            var art = LocalArt();
-            if (art.Count > 0) State(art);
+            var started = Stopwatch.StartNew();
+            var _art = ShowLocalArt();   // read off the UI thread: the sign-in never waits for it
             serverTimer.Start();
             var server = RefreshServer();
             if (!GameInstall.IsGameRoot(settings.GameRoot)) { settings.GameRoot = GameInstall.Detect(); settings.Save(); }
@@ -796,7 +915,9 @@ namespace PropnightRevival
             {
                 try
                 {
+                    var asked = started.ElapsedMilliseconds;
                     var me = await api.Me();
+                    Log.Write($"startup: signed in after {started.ElapsedMilliseconds} ms (server {started.ElapsedMilliseconds - asked} ms, attempt {attempt})");
                     Remember(me);
                     ClearBan();
                     await ApplyTestChannel(me, false);   // before EnterHome's update check, which reads it
@@ -810,9 +931,14 @@ namespace PropnightRevival
                 catch (Exception e) when (Offline(e))
                 {
                     Log.Write($"sign-in, attempt {attempt}: {e.Message}");
+                    var outage = maintenance == null && attempt >= 2 ? await OutageInfo(attempt) : null;
+                    if (outage != null) Log.Write("sign-in: status page: " + (outage.Str("kind") ?? "-") + ", api " + outage.Str("api"));
                     State(new Dictionary<string, object> { ["splash"] = maintenance ?? (e is ApiException
-                        ? "The server is restarting or under maintenance. Trying again…" : "Cannot reach the server. Check your internet connection. Trying again…") });
-                    await Task.Delay(attempt < 6 ? 5000 : 15000);
+                        ? "The server is restarting or under maintenance. Trying again…" : "Cannot reach the server. Check your internet connection. Trying again…"),
+                        ["outage"] = outage, ["splashRetry"] = attempt >= 2 });
+                    // the splash's Retry now button ends the wait
+                    retryNow = new TaskCompletionSource<bool>();
+                    await Task.WhenAny(Task.Delay(attempt < 6 ? 5000 : 15000), retryNow.Task);
                     continue;
                 }
                 catch (Exception e) { ShowAuth("Server unreachable: " + e.Message); }
@@ -839,6 +965,52 @@ namespace PropnightRevival
         /// <summary>No internet, or the server down or restarting (not an answer of the server itself).</summary>
         static bool Offline(Exception e) =>
             e is System.Net.Http.HttpRequestException || e is TaskCanceledException || e is System.Net.WebException || (e is ApiException a && a.Unavailable);
+
+        public const string StatusPage = "https://status.propnightrevival.online";
+        static System.Net.Http.HttpClient statusHttp;
+
+        TaskCompletionSource<bool> retryNow;
+
+        /// <summary>The server cannot be reached: what the status page (Cloudflare, apart from the VPS) says, for the splash's
+        /// card: kind (down: our server, host: our host's outage, yours: the player's connection, null: not known yet), the
+        /// main services, the team's message in the launcher's language. Null when the status page cannot be read either.</summary>
+        Dictionary<string, object> OutageCard(Dictionary<string, object> d, int attempt)
+        {
+            var state = d.Obj("state");
+            string Of(string id) => state?.Obj(id)?.Str("status") ?? "unknown";
+            int Rank(string s) => s == "down" ? 3 : s == "degraded" ? 2 : s == "maintenance" ? 1 : s == "up" ? 0 : -1;
+            string Worst(params string[] ids) => ids.Select(Of).OrderByDescending(Rank).First();
+            var api = Of("api");
+            var host = Of("host-eu");
+            // up: it answers our checks, so the player's own connection, once the first tries are past (a server that has
+            // just gone down is shown down after 2 minutes)
+            var kind = api == "down" || api == "maintenance" ? (host == "up" || host == "unknown" ? "down" : "host")
+                : api == "up" && attempt >= 3 ? "yours" : null;
+            var notice = d.Obj("notice");
+            var text = notice?.Obj("text");
+            return new Dictionary<string, object>
+            {
+                ["kind"] = kind, ["api"] = api,
+                ["note"] = text == null ? null : text.Str(UiLanguage()) ?? text.Str("en"),
+                ["level"] = notice?.Str("level") ?? "info",
+                ["services"] = new List<object>
+                {
+                    new Dictionary<string, object> { ["name"] = "Game server", ["status"] = api },
+                    new Dictionary<string, object> { ["name"] = "Website", ["status"] = Of("site") },
+                    new Dictionary<string, object> { ["name"] = "Launcher & updates", ["status"] = Worst("updates", "download", "files") },
+                },
+            };
+        }
+
+        async Task<Dictionary<string, object>> OutageInfo(int attempt)
+        {
+            try
+            {
+                if (statusHttp == null) statusHttp = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(6) };
+                return OutageCard(Json.Parse(await statusHttp.GetStringAsync(StatusPage + "/api/status")), attempt);
+            }
+            catch (Exception) { return null; }
+        }
 
         void ShowAuth(string error)
         {
@@ -1059,7 +1231,18 @@ namespace PropnightRevival
             signedIn = true;
             RegisterLinkScheme();
             SendChannelState();
+            // Christmas 2026: the Christmas theme put on once (its hello says how to go back to the theme before)
+            string xmasFrom = null;
+            if (!settings.XmasOffered)
+            {
+                settings.XmasOffered = true;
+                if (settings.Theme != "xmas") { xmasFrom = settings.Theme ?? "red"; settings.Theme = "xmas"; }
+                settings.Save();
+                Overlay.SetTheme(settings.Theme);
+                overlay?.Push(false);
+            }
             State(new Dictionary<string, object> { ["beta"] = Config.IsBetaCode(settings.BetaCode), ["channel"] = ChannelName(), ["discordActivity"] = settings.DiscordActivity, ["discordShowLevel"] = settings.DiscordShowLevel, ["castReady"] = Overlay.CastReady, ["castHud"] = settings.OverlayCast, ["castUrl"] = overlay?.CastUrl ?? "", ["messageSound"] = settings.MessageSound, ["voteSound"] = settings.VoteSound, ["voteNotify"] = settings.VoteNotify, ["soundVolume"] = settings.SoundVolume, ["recentEmojis"] = settings.RecentEmojis ?? "", ["theme"] = settings.Theme ?? "red", ["dx11"] = settings.DirectX11, ["minimizeOnPlay"] = settings.MinimizeOnPlay, ["language"] = settings.Language ?? "auto" });
+            if (xmasFrom != null) State(new Dictionary<string, object> { ["xmasNew"] = xmasFrom });
             State(new Dictionary<string, object> { ["view"] = "home", ["username"] = settings.Username, ["steamId"] = settings.SteamId, ["gameRoot"] = settings.GameRoot ?? "",
                 ["discord"] = discordName ?? "" });
             SendCachedNotes();
@@ -1067,6 +1250,7 @@ namespace PropnightRevival
             updateTimer.Start();
             friendsTimer.Start();
             var _ = RefreshFriends();
+            var _stats = RefreshServer();   // the home's numbers (online, playing, games) as soon as signed in, not 30 s later
             var _loop = FriendsLoop(++friendsLoop);
             var _link = HandleLink();   // a Join link that started the launcher
             var discordRefresh = RefreshDiscord();
@@ -1099,14 +1283,42 @@ namespace PropnightRevival
             catch (Exception e) { Log.Write("account refresh failed: " + e.Message); }
         }
 
+        // ---- the Discord window (top bar): its data, and joining once the rules are read (the member role, or Discord's
+        // sign-in when not linked / gone from the server: joined with Verified and the member role)
+        async Task DiscordInfo()
+        {
+            try
+            {
+                var info = await api.DiscordInfo();
+                info["type"] = "discordInfo";
+                State(info);
+            }
+            catch (ApiException e) { Toast("bad", "Discord", e.Message, 8000); }
+            catch (Exception e) { Log.Write("discord info failed: " + e.Message); }
+        }
+        async Task DiscordJoin(long version)
+        {
+            try
+            {
+                var r = await api.DiscordMember(version);
+                if (r.Bool("needLink")) { await LinkDiscord(true); return; }
+                Toast("good", "Welcome to the Discord", "You have the member role: every channel is open to you.", 9000);
+                Process.Start(new ProcessStartInfo(DiscordInvite) { UseShellExecute = true });
+                State(new Dictionary<string, object> { ["type"] = "discordJoined" });
+                await DiscordInfo();
+            }
+            catch (ApiException e) { Toast("bad", "Discord", e.Message, 8000); State(new Dictionary<string, object> { ["type"] = "discordJoined" }); }
+            catch (Exception e) { Log.Write("discord join failed: " + e.Message); Toast("bad", "Discord", "Could not join. Try again later.", 8000); }
+        }
+
         bool linkingDiscord;
-        async Task LinkDiscord()
+        async Task LinkDiscord(bool rules = false)
         {
             if (linkingDiscord) return;
             linkingDiscord = true;
             try
             {
-                var link = await api.DiscordLink();
+                var link = await api.DiscordLink(rules);
                 var url = link.Str("url");
                 var linkCode = link.Str("code");   // asked by the browser when it is not on this PC's address
                 if (url == null || !url.StartsWith("https://discord.com/")) throw new Exception("unexpected answer from the server");
@@ -1116,6 +1328,19 @@ namespace PropnightRevival
                 for (var i = 0; i < 60; i++)   // 5 minutes
                 {
                     await Task.Delay(5000);
+                    if (rules)   // from the Discord window: done once the member role is there (a link already made too)
+                    {
+                        var info = await api.DiscordInfo();
+                        if (!info.Bool("member")) continue;
+                        discordName = info.Str("linked") ?? discordName;
+                        State(new Dictionary<string, object> { ["discord"] = discordName });
+                        Toast("good", "Welcome to the Discord", "Verified and member roles: every channel is open to you.", 9000);
+                        Process.Start(new ProcessStartInfo(DiscordInvite) { UseShellExecute = true });
+                        State(new Dictionary<string, object> { ["type"] = "discordJoined" });
+                        info["type"] = "discordInfo";
+                        State(info);
+                        return;
+                    }
                     var me = await api.Me();
                     var now = me.Str("discord");
                     if (now != null && now != before)
@@ -1266,13 +1491,15 @@ namespace PropnightRevival
                 // the server tells them apart for the admin only
                 var channel = Config.IsDiagCode(settings.BetaCode) ? "diag" : Config.IsBetaCode(settings.BetaCode) ? "beta" : "public";
                 var classic = ClassicPacks();
+                var community = (updater?.Manifest?.Objs("dlc") ?? Enumerable.Empty<Dictionary<string, object>>())
+                    .Where(p => p.Str("kind") == "community" && p.Str("id") != null && DlcReady(p.Str("id"))).Select(p => p.Str("id")).ToList();
                 var away = uiAway && !inGame;   // playing is never away
                 var own = inGame ? "game" : away ? "away" : "online";
                 if (own != lastOwnPresence) { lastOwnPresence = own; State(new Dictionary<string, object> { ["type"] = "presence", ["state"] = own }); }
-                var presenceKey = $"{inGame}|{launched}|{role}|{server}|{build}|{channel}|{string.Join(",", classic)}|{away}";
+                var presenceKey = $"{inGame}|{launched}|{role}|{server}|{build}|{channel}|{string.Join(",", classic)}|{string.Join(",", community)}|{away}";
                 if (force || presenceKey != lastPresenceKey || DateTime.UtcNow - lastPresence > TimeSpan.FromSeconds(30))
                 {
-                    await api.Presence(inGame, launched, role, role == "client" ? server : null, build, channel, classic, relayPings, away);
+                    await api.Presence(inGame, launched, role, role == "client" ? server : null, build, channel, classic, relayPings, away, community);
                     lastPresence = DateTime.UtcNow;
                     lastPresenceKey = presenceKey;
                 }
@@ -1325,6 +1552,7 @@ namespace PropnightRevival
                 foreach (var s in servers) RememberBuild(s);
                 // live numbers (every game, private ones only counted): shown above the list
                 State(new Dictionary<string, object> { ["servers"] = servers, ["serverStats"] = reply.Obj("stats") });
+                if (gameBrowserOpen) WriteGameBrowser(servers, reply.Obj("stats"));
             }
             catch (Exception e) { Log.Write("servers: " + e.Message); }
         }
@@ -1476,7 +1704,7 @@ namespace PropnightRevival
         /// <summary>
         /// Requests from the game's own friends list and squad widget (the mod writes
         /// Win64\revival-social-actions.txt: "invite NAME", "accept NAME", "decline NAME", "leave"; "joincheck PORT" before a join;
-        /// "profile NAME" / "report NAME" from the TAB scoreboard).
+        /// "profile NAME" / "report NAME" from the TAB scoreboard; "notify TITLE|TEXT|LINE|SECONDS": a notice over the game).
         /// </summary>
         async Task ModSocialActions()
         {
@@ -1500,6 +1728,13 @@ namespace PropnightRevival
                 Log.Write("game social action: " + parts[0]);
                 if (parts[0] == "joincheck" && parts.Length > 1 && int.TryParse(parts[1], out var port)) { await AnswerJoinCheck(port); continue; }
                 if (parts[0] == "redeem" && parts.Length > 1) { await AnswerRedeem(parts[1].Trim()); continue; }
+                if (parts[0] == "notify" && parts.Length > 1)
+                {
+                    var n = parts[1].Trim().Split('|');
+                    var hold = n.Length > 3 && double.TryParse(n[3], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var sec) ? Math.Min(Math.Max(sec, 3), 20) : 8;
+                    overlay?.Notify(n[0], n.Length > 1 ? n[1] : "", n.Length > 2 ? n[2] : null, true, hold);
+                    continue;
+                }
                 if (parts[0] == "profile" && parts.Length > 1) { await ShowProfileFromGame(Clean(parts[1].Trim())); continue; }
                 if (parts[0] == "report" && parts.Length > 1) { await ShowReportFromGame(Clean(parts[1].Trim())); continue; }
                 if (parts[0] == "left" && parts.Length > 1)
@@ -1508,6 +1743,7 @@ namespace PropnightRevival
                     await ReportLeave(how[0], how.Length > 1 ? how[1] : "client");
                     continue;
                 }
+                if (parts[0].StartsWith("browser") || parts[0] == "dlcinstall") { await GameBrowserAction(parts[0], parts.Length > 1 ? parts[1].Trim() : ""); continue; }
                 if ((parts[0] == "qpjoin" || parts[0] == "qphost") && parts.Length > 1)
                 {
                     try { await api.QuickPlayChoice(parts[1].Trim(), parts[0] == "qpjoin"); }
@@ -1747,6 +1983,19 @@ namespace PropnightRevival
             return true;
         }
 
+        /// <summary>A few seconds after PLAY started the game, the button closes it (a second click confirms, in the page).</summary>
+        async Task ShowCloseButton(Process game)
+        {
+            await Task.Delay(6000);
+            try { if (game.HasExited) return; } catch (Exception) { }
+            ShowCloseNow();
+        }
+
+        void ShowCloseNow()
+        {
+            if (playing) PlayButton("close", "IN GAME", "Keep the launcher open while you play: it saves your profile and brings your friends' invites into the game.");
+        }
+
         /// <summary>While the game runs: a newer build published for this channel is announced once in the game.</summary>
         async Task CheckWhilePlaying()
         {
@@ -1776,11 +2025,14 @@ namespace PropnightRevival
             ["Abbey"] = "abbey", ["Farm (Night)"] = "farm-night", ["Circus"] = "circus", ["Fantasticville"] = "fantasticville", ["Egypt"] = "egypt",
             ["Camp"] = "camp", ["Dark Swamp"] = "dark-swamp", ["Kitchen"] = "kitchen", ["Goldhorn Mine"] = "golden-mine", ["House"] = "mansion",
             ["Summer Camp"] = "camp-2022", ["Farm (Day)"] = "farm-day", ["School"] = "school", ["Castle"] = "castle", ["Village"] = "village",
+            ["Abbey (2021)"] = "abbey-2021", ["Camp (2021)"] = "camp-2021", ["House (2021)"] = "house-2021", ["Fantasticville (2022)"] = "fantasticville-2022",
+            ["School (2022)"] = "school-2022", ["House (2022)"] = "house-2022",
+            ["Camp (Reborn Beta)"] = "camp-reborn-beta", ["Farm (Reborn Beta)"] = "farm-reborn-beta",
             ["School (Keymaster's Game)"] = "school-2022", ["House (Keymaster's Game)"] = "mansion", ["Castle (Keymaster's Game)"] = "castle",
         };
         // a map's other versions ("House (Reborn)", "School (2022)") show its picture
         static bool MapImage(string map, out string image) =>
-            MapImages.TryGetValue(map, out image) || MapImages.TryGetValue(System.Text.RegularExpressions.Regex.Replace(map ?? "", @" \((Reborn|2022)\)$", ""), out image);
+            MapImages.TryGetValue(map, out image) || MapImages.TryGetValue(System.Text.RegularExpressions.Regex.Replace(map ?? "", @" \((Reborn|2021|2022)\)$", ""), out image);
         const string SiteUrl = "https://propnightrevival.online";
         const string DiscordInvite = "https://discord.gg/propnight-revival";   // the project's server (site footer)
 
@@ -1862,14 +2114,17 @@ namespace PropnightRevival
             else
             {
                 var map = MapName(session.Str("map"));
+                var community = CommunityMap(session.Str("map"));
                 var match = session.Str("phase") == "match";
                 var players = (int)Math.Max(1, Math.Min(5, session.Long("players")));
                 activity["details"] = (match ? "In a match" : "In the lobby") + " · " + map;
                 activity["state"] = (you.Bool("hosting") ? "Hosting a " : "In a ") + (session.Bool("public") ? "public" : "private") + " game";
                 activity["party"] = new Dictionary<string, object> { ["id"] = session.Str("id"), ["size"] = new[] { players, 5 } };
-                if (MapImage(map, out var image))
+                // a community map: its picture from the admin (the server's JPEG copy)
+                var large = community?.GameImage ?? (MapImage(map, out var image) ? SiteUrl + "/img/maps/" + image + ".jpg" : null);
+                if (large != null)
                 {
-                    assets["large_image"] = SiteUrl + "/img/maps/" + image + ".jpg";
+                    assets["large_image"] = large;
                     assets["large_text"] = map;
                     assets["small_image"] = SiteUrl + "/img/discord-icon.png";
                     assets["small_text"] = "Propnight Revival";
@@ -2126,11 +2381,13 @@ namespace PropnightRevival
                 ["on"] = settings.DlcOn(p.Str("id")),
                 ["new"] = !settings.DlcOn(p.Str("id")) && !settings.DlcSeen.ContainsKey(p.Str("id") ?? ""),
                 ["tags"] = p.Strs("tags").ToArray(),
+                ["kind"] = p.Str("kind"), ["creator"] = p.Obj("creator"),
                 ["maps"] = p.Objs("maps").Select(m => new Dictionary<string, object> {
-                    ["name"] = m.Str("name"), ["from"] = m.Str("from"),
+                    ["name"] = m.Str("name"), ["from"] = m.Str("from"), ["key"] = m.Str("key"),
                     ["image"] = updater.Manifest.Str("filesUrl") + m.Obj("image")?.Str("sha256") }).ToArray(),
             }).ToArray();
             State(new Dictionary<string, object> { ["dlc"] = packs });
+            WriteCommunityMaps();   // the game's list of community maps: their packs' state changed
         }
 
         // An update's files, then the files of older releases the manifest dropped (the one classic maps DLC's paks, the
@@ -2151,7 +2408,7 @@ namespace PropnightRevival
             switch (map)
             {
                 case "Abbey2021": case "Camp2021": case "House2021": return "2021";
-                case "Farm": case "Castle": case "Swamp": case "School": case "MansionReborn": case "House": case "Village": return "2022";
+                case "Farm": case "Castle": case "Swamp": case "School": case "MansionReborn": case "House": case "Village": case "Fantasticville2022": return "2022";
                 case "SchoolMerged": case "RebornNewMansion": return "2023";
                 case "CampPreReborn": case "FarmPreReborn": case "FarmPreRebornDay": return "rb";
                 case "SchoolFight": case "HouseFight": case "CastleFight": return "km";
@@ -2166,9 +2423,9 @@ namespace PropnightRevival
 
         /// <summary>The map packs turned on, as the server and the mod name them ("2021", "2022", "2023"; "rb": the Reborn Beta
         /// maps, DLC "reborn-beta", 2026-11-03; "km": Keymaster's Game, DLC "keymaster", 2026-11-16).</summary>
-        List<string> ClassicPacks() => new[] { "2021", "2022", "2023" }.Where(y => settings.DlcOn("classic-" + y))
-            .Concat(settings.DlcOn("reborn-beta") ? new[] { "rb" } : new string[0])
-            .Concat(settings.DlcOn("keymaster") ? new[] { "km" } : new string[0]).ToList();
+        List<string> ClassicPacks() => new[] { "2021", "2022", "2023" }.Where(y => DlcReady("classic-" + y))
+            .Concat(DlcReady("reborn-beta") ? new[] { "rb" } : new string[0])
+            .Concat(DlcReady("keymaster") ? new[] { "km" } : new string[0]).ToList();
 
         /// <summary>The Maps &amp; DLC tab was opened with these packs NEW: they are not any more (settings.json DlcSeen).</summary>
         void DlcSeen(IEnumerable<string> ids)
@@ -2188,7 +2445,7 @@ namespace PropnightRevival
             if (on) { await QueueDlc(new List<string> { id }); return; }
             if (busy || playing || GameInstall.IsRunning()) { Toast("warn", "Not now", "Close the game and wait for the current task to finish."); SendDlcState(); return; }
             if (!GameInstall.IsGameRoot(settings.GameRoot)) { PickFolder(); SendDlcState(); return; }
-            var title = updater.Manifest.Objs("dlc").First(p => p.Str("id") == id).Str("title");
+            var title = DlcTitle(updater.Manifest.Objs("dlc").First(p => p.Str("id") == id));
             settings.Dlc[id] = false;
             settings.Save();
             try { updater.RemoveDlc(settings.GameRoot, id); Toast("good", title + " removed", "You can install them again at any time."); }
@@ -2205,8 +2462,12 @@ namespace PropnightRevival
         double dlcProgress = -1;
         DateTime dlcSentAt;
 
-        void SendDlcQueue() => State(new Dictionary<string, object> { ["dlcQueue"] = new Dictionary<string, object> {
-            ["current"] = dlcCurrent, ["progress"] = dlcProgress, ["next"] = dlcQueue.ToArray() } });
+        void SendDlcQueue()
+        {
+            State(new Dictionary<string, object> { ["dlcQueue"] = new Dictionary<string, object> {
+                ["current"] = dlcCurrent, ["progress"] = dlcProgress, ["next"] = dlcQueue.ToArray() } });
+            WriteGameDlcState();   // the in-game server browser's copy (GameBrowser.cs)
+        }
 
         async Task QueueDlc(List<string> ids)
         {
@@ -2215,57 +2476,76 @@ namespace PropnightRevival
             ids = ids.Where(id => known.Contains(id) && id != dlcCurrent && !dlcQueue.Contains(id) && !settings.DlcOn(id)).ToList();
             if (dlcCurrent != null) { dlcQueue.AddRange(ids); SendDlcQueue(); return; }   // the running queue takes them
             if (ids.Count == 0) { SendDlcState(); return; }
-            if (busy || playing || GameInstall.IsRunning()) { Toast("warn", "Not now", "Close the game and wait for the current task to finish."); SendDlcState(); return; }
+            // the game running (2026-11-27, the in-game server browser): the pack downloads all the same, its new files go in
+            // place and the ones in use wait for the next PLAY (Updater.InstallWhileRunning); its maps once the game restarts
+            var whileRunning = playing || GameInstall.IsRunning();
+            if (busy) { Toast("warn", "Not now", "Wait for the current task to finish."); SendDlcState(); return; }
             if (!GameInstall.IsGameRoot(settings.GameRoot)) { PickFolder(); SendDlcState(); return; }
             dlcQueue.AddRange(ids);
-            busy = true;
+            if (!whileRunning) busy = true;
             try
             {
                 while (dlcQueue.Count > 0)
                 {
                     var id = dlcQueue[0];
                     dlcQueue.RemoveAt(0);
-                    var title = updater.Manifest.Objs("dlc").First(p => p.Str("id") == id).Str("title");
+                    var title = DlcTitle(updater.Manifest.Objs("dlc").First(p => p.Str("id") == id));
+                    var inGame = playing || GameInstall.IsRunning();
                     dlcCurrent = id;
                     dlcProgress = -1;
                     settings.Dlc[id] = true;
                     settings.Save();
+                    if (inGame) { dlcNotMounted.Add(id); dlcFailed.Remove(id); }
                     SendDlcState();
                     SendDlcQueue();
-                    Toast("info", "Downloading " + title, "You can follow the download in the Maps & DLC tab and under the PLAY button.");
+                    Toast("info", "Downloading " + title, inGame
+                        ? "You can follow the download in the game's server browser and in the Maps & DLC tab."
+                        : "You can follow the download in the Maps & DLC tab and under the PLAY button.");
                     try
                     {
-                        var work = new Updater(settings, (text, f) =>
+                        Updater work = null;
+                        work = new Updater(settings, (text, f) =>
                         {
-                            PlayButton("update", "DOWNLOADING", text, f, true, true);
+                            if (!inGame) PlayButton("update", work?.Phase == "rebuild" ? "REBUILDING" : "DOWNLOADING", text, f, true, true);
                             dlcProgress = f;
+                            dlcText = text;
                             if ((DateTime.UtcNow - dlcSentAt).TotalMilliseconds < 400) return;   // the tab's percent, not every block
                             dlcSentAt = DateTime.UtcNow;
                             if (InvokeRequired) BeginInvoke((Action)SendDlcQueue);   // the list is the UI thread's
                             else SendDlcQueue();
                         }) { Manifest = updater.Manifest };
                         var plan = (await work.Plan(settings.GameRoot)).Where(f => Updater.PacksOf(f).Contains(id)).ToList();
-                        await UpdateAndClean(work, plan);
-                        Toast("good", title + " installed", "They are in the map list of Custom Game.");
+                        if (inGame)
+                        {
+                            var later = await work.InstallWhileRunning(settings.GameRoot, plan);
+                            Toast("good", title + " installed", "Restart Propnight to play its maps." + (later > 0 ? $" {later} file(s) are put in place at the next PLAY." : ""));
+                        }
+                        else
+                        {
+                            await UpdateAndClean(work, plan);
+                            Toast("good", title + " installed", "They are in the map list of Custom Game.");
+                        }
                     }
                     catch (Exception e)
                     {
                         Log.Write($"dlc install failed ({id}): " + e.Message);
                         Toast("bad", title + ": download failed", e.Message, 9000);
+                        if (inGame) dlcFailed.Add(id);
                         dlcQueue.Clear();   // the next ones would fail the same way (network, disk)
                     }
                 }
             }
             finally
             {
-                busy = false;
+                if (!whileRunning) busy = false;
                 dlcCurrent = null;
                 dlcProgress = -1;
+                dlcText = null;
                 dlcQueue.Clear();
                 SendDlcQueue();
                 SendDlcState();
             }
-            await CheckUpdates(quiet: true);
+            if (!playing && !GameInstall.IsRunning()) await CheckUpdates(quiet: true);
         }
 
         // map keys sent by the mod (hostMaps) -> names shown in the game's map selector
@@ -2273,9 +2553,11 @@ namespace PropnightRevival
             ["BigAbbey"] = "Abbey", ["BigFarm"] = "Farm (Night)", ["BigCircus"] = "Circus", ["SnowMain"] = "Fantasticville", ["BigEgypt"] = "Egypt", ["SummerCampMRG"] = "Camp", ["YagaMap"] = "Dark Swamp", ["Kitchen"] = "Kitchen", ["GoldenMine"] = "Goldhorn Mine", ["MansionReborn"] = "House (2022)", ["CampArena"] = "Summer Camp", ["Farm"] = "Farm (Day)", ["School"] = "School (2022)",
             ["House"] = "House (2022)", ["Castle"] = "Castle", ["Swamp"] = "Village", ["SchoolMerged"] = "School (Reborn)", ["RebornNewMansion"] = "House (Reborn)",
             ["Abbey2021"] = "Abbey (2021)", ["Camp2021"] = "Camp (2021)", ["House2021"] = "House (2021)",
+            ["Fantasticville2022"] = "Fantasticville (2022)",
             ["CampPreReborn"] = "Camp (Reborn Beta)", ["FarmPreReborn"] = "Farm (Reborn Beta)", ["FarmPreRebornDay"] = "Farm (Reborn Beta, day)",
             ["SchoolFight"] = "School (Keymaster's Game)", ["HouseFight"] = "House (Keymaster's Game)", ["CastleFight"] = "Castle (Keymaster's Game)" };
-        static string MapName(string map) => map != null && MapNames.TryGetValue(map, out var name) ? name : (map ?? "").Replace("_Main", "").Replace('_', ' ').Trim();
+        static string MapName(string map) => map != null && MapNames.TryGetValue(map, out var name) ? name
+            : CommunityMap(map)?.Name ?? (map ?? "").Replace("_Main", "").Replace('_', ' ').Trim();
 
         // ---- bug report (Settings): what happened + the logs, and up to 3 video clips if the player picked some, to the admin panel.
         // The report is made first; each clip follows raw with its own ticket (a clip that fails leaves the report sent).
@@ -2506,7 +2788,7 @@ namespace PropnightRevival
         // ---- community (suggestions): the page calls the server through here, its token stays in the launcher. Only these
         // paths; the answer goes back with the page's request id.
         static readonly System.Text.RegularExpressions.Regex CommunityPath =
-            new System.Text.RegularExpressions.Regex(@"^/revival/((suggestions(/seen)?|suggestion(/(vote|comment|delete|edit))?)(\?id=\d+)?|polls|poll/vote|notifications(/read)?|matches|match/report|player/report|friends/request-(squad|name)|match\?ref=[mdh](%3A|:)[\w-]{1,64}|social/profile(\?u=[\w-]{1,32})?|social/avatars\?u=[\w-]{1,32}(%2C[\w-]{1,32}){0,39}|social/profile/edit|social/image/(delete|move)|social/leaderboard(\?board=[a-z]{1,10}(&role=[a-z]{1,10})?(&country=[a-z]{2}(-[a-z]{3})?)?(&friends=1)?)?|lfg(/(post|close|ask|cancel|answer))?|messages(\?with=[\w-]{1,32}|/(send|read|mute|report|typing))|crews(/(mine|board|create|edit|join|cancel|answer|invite|invite-answer|role|remove|leave|disband|report))?|crew\?id=\d{1,10}|lobby/(create|invite|accept|decline|pick|vote|start|leave|kick)|room-check)$");
+            new System.Text.RegularExpressions.Regex(@"^/revival/((suggestions(/seen)?|suggestion(/(vote|comment|delete|edit))?)(\?id=\d+)?|polls|poll/vote|feedback(/(answer|skip))?|notifications(/read)?|matches|match/report|player/report|friends/request-(squad|name)|match\?ref=[mdh](%3A|:)[\w-]{1,64}|social/profile(\?u=[\w-]{1,32})?|social/avatars\?u=[\w-]{1,32}(%2C[\w-]{1,32}){0,39}|social/profile/edit|social/image/(delete|move)|social/leaderboard(\?board=[a-z]{1,10}(&role=[a-z]{1,10})?(&country=[a-z]{2}(-[a-z]{3})?)?(&friends=1)?)?|lfg(/(post|close|ask|cancel|answer))?|messages(\?with=[\w-]{1,32}|/(send|read|mute|report|typing))|crews(/(mine|board|create|edit|join|cancel|answer|invite|invite-answer|role|remove|leave|disband|report))?|crew\?id=\d{1,10}|lobby/(create|invite|accept|decline|pick|vote|start|leave|kick)|room-check|community-maps|rewards(/unlock|/gift|/owners\?item=[a-z]\d{1,2})?)$");
         async Task CommunityCall(Dictionary<string, object> m)
         {
             var path = m.Str("path") ?? "";
@@ -2515,9 +2797,11 @@ namespace PropnightRevival
             try
             {
                 if (!CommunityPath.IsMatch(path)) throw new ApiException(400, "bad request");
-                reply["data"] = await api.Call(post ? System.Net.Http.HttpMethod.Post : System.Net.Http.HttpMethod.Get, path,
+                var data = await api.Call(post ? System.Net.Http.HttpMethod.Post : System.Net.Http.HttpMethod.Get, path,
                     post ? (m.Obj("body") ?? new Dictionary<string, object>()) : null);
+                reply["data"] = data;
                 reply["ok"] = true;
+                if (path == "/revival/community-maps") OnCommunityMaps(data);   // the launcher's and the game's names too (CommunityMaps.cs)
             }
             catch (Exception e)
             {
@@ -3259,18 +3543,24 @@ namespace PropnightRevival
                 if (GameInstall.IsGameRoot(settings.GameRoot) && !GameInstall.IsRunning())
                 {
                     if (updater.DlcDefaults(settings.GameRoot)) State(new Dictionary<string, object> { ["classicSplit"] = true });
-                    updater.RemoveObsolete(settings.GameRoot);
                 }
                 SendDlcState();
                 if (GameInstall.IsGameRoot(settings.GameRoot) && launcherUpdate == null)
                 {
                     gamePlan = await updater.Plan(settings.GameRoot);
+                    // the files of older releases go now only when there is nothing to update: an update may rebuild its
+                    // files from them (2026-11-29: the shared DLC paks' old names deleted here, their new ones then
+                    // downloaded instead of rebuilt); otherwise the update removes them once it is done (UpdateAndClean)
+                    if (gamePlan.Count == 0 && !GameInstall.IsRunning()) updater.RemoveObsolete(settings.GameRoot);
                     var exeWas = exePatchPending;
                     exePatchPending = updater.ExePatchPending(settings.GameRoot);
                     if (exePatchPending && !exeWas && gamePlan.Count == 0 && previousVersion != manifestVersion)
                         Toast("info", "Game fix available", "Propnight.exe gets it when you press PLAY.", 7000);
                     if (gamePlan.Count > 0 && (previousVersion != manifestVersion || !quiet))
-                        Toast("info", "Game update available", $"{gamePlan.Count} file(s), {gamePlan.Sum(f => f.Long("size")) / 1e6:0.#} MB. Press UPDATE.", 7000);
+                        if (gamePlan.All(f => f.Obj("assemble") != null && DownloadOf(f) == 0))
+                            Toast("info", "Game files to rebuild", $"{gamePlan.Count} file(s), rebuilt from the files you already have: nothing to download. Press REBUILD GAME FILES.", 7000);
+                        else
+                            Toast("info", "Game update available", $"{gamePlan.Count} file(s), {gamePlan.Sum(DownloadOf) / 1e6:0.#} MB. Press UPDATE.", 7000);
                 }
                 SendUpdateState();
             }
@@ -3415,9 +3705,18 @@ namespace PropnightRevival
         async Task Play()
         {
             if (busy || playing) return;
+            // a pack downloading since the game ran (the in-game server browser): PLAY's update would write the same files
+            if (dlcCurrent != null) { Toast("warn", "A download is in progress", "Wait until it ends (Maps & DLC tab), then press PLAY."); return; }
             if (!GameInstall.IsGameRoot(settings.GameRoot)) { PickFolder(); return; }
             if (launcherUpdate != null) { await UpdateLauncher(); return; }   // UPDATE on the button: the new launcher, then a restart
-            if (GameInstall.IsRunning()) { Toast("warn", "Propnight is already running", "Close it first, then press PLAY."); return; }
+            if (GameInstall.IsRunning())
+            {
+                Toast("warn", "Propnight is already running", "Close it first, then press PLAY.", 15000,
+                    new Dictionary<string, object> { ["label"] = "Close the game", ["cmd"] = "closeGame" });
+                return;
+            }
+            ClearGameBrowserFiles();   // the in-game server browser's files of the last session
+            WriteCommunityMaps();   // (packs installed while the game ran: mounted by this start)
             if (ShowWarning()) { warnResumePlay = true; return; }   // PLAY again once the player confirmed it
             await RefreshMaintenance();
             if (maintenance != null) { Toast("warn", "Maintenance", maintenance, 9000); ShowIdleButton(); return; }
@@ -3430,7 +3729,10 @@ namespace PropnightRevival
             List<FileStream> held = null;
             try
             {
-                var work = new Updater(settings, (text, f) => PlayButton("update", "UPDATING", text, f, true, true));
+                var rebuilding = gamePlan != null && gamePlan.Count > 0 && gamePlan.All(f => f.Obj("assemble") != null && DownloadOf(f) == 0);
+                Updater work = null;
+                work = new Updater(settings, (text, f) => PlayButton("update",
+                    work?.Phase == "download" ? "DOWNLOADING" : work?.Phase == "rebuild" || rebuilding ? "REBUILDING" : "UPDATING", text, f, true, true));
                 await work.LoadManifest();
                 if (work.LauncherUpdate() != null) { updater = work; launcherUpdate = work.LauncherUpdate(); SendUpdateState(); Toast("warn", "Update required", "A new launcher was just published."); return; }
                 var plan = await work.Plan(settings.GameRoot, fresh: true);
@@ -3547,8 +3849,16 @@ namespace PropnightRevival
                 // (a player who crashed and played again lost the log of the crash, bug 14)
                 try
                 {
-                    var ue4ssLog = Path.Combine(GameInstall.Win64(settings.GameRoot), "UE4SS.log");
-                    if (File.Exists(ue4ssLog)) File.Copy(ue4ssLog, Path.Combine(GameInstall.Win64(settings.GameRoot), "UE4SS-previous.log"), true);
+                    // the last 3 sessions (bug 370: a stuck match closed, the game started twice, its log was gone)
+                    var logDir = GameInstall.Win64(settings.GameRoot);
+                    var ue4ssLog = Path.Combine(logDir, "UE4SS.log");
+                    if (File.Exists(ue4ssLog))
+                    {
+                        var kept = new[] { "UE4SS-previous.log", "UE4SS-previous-2.log", "UE4SS-previous-3.log" }.Select(n => Path.Combine(logDir, n)).ToArray();
+                        for (var i = kept.Length - 1; i > 0; i--)
+                            if (File.Exists(kept[i - 1])) File.Copy(kept[i - 1], kept[i], true);
+                        File.Copy(ue4ssLog, kept[0], true);
+                    }
                 }
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
@@ -3598,6 +3908,7 @@ namespace PropnightRevival
                 matches.Sent = OverlayMatchSeen;   // the overlay's session counts keep the matches sent
                 matches.Start();
                 PlayButton("play", "IN GAME", "Keep the launcher open while you play: it saves your profile and brings your friends' invites into the game.", null, true, true);
+                var _close = ShowCloseButton(game);
                 if (settings.MinimizeOnPlay) WindowState = FormWindowState.Minimized;   // -> the notification area; off by default: it stays open
                 await Task.Run(() => game.WaitForExit());
                 playing = false;

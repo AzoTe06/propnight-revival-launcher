@@ -89,6 +89,37 @@ namespace PropnightRevival
         static readonly HashSet<string> notGame = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
+        /// Closes this install's game (the PLAY button's CLOSE GAME): asked to close like Alt+F4 first (the game quits
+        /// normally), ended only if it is still there after 10 s or has no window (frozen). The number closed.
+        /// </summary>
+        public static int CloseGames(string root)
+        {
+            var exe = Exe(root);
+            var mine = new List<Process>();
+            foreach (var p in Process.GetProcessesByName("Propnight"))
+            {
+                string path = null;
+                try { path = ImagePath(p.Id); } catch (Exception) { }
+                if (string.Equals(path, exe, StringComparison.OrdinalIgnoreCase)) mine.Add(p); else p.Dispose();
+            }
+            var closed = 0;
+            foreach (var p in mine)
+                using (p)
+                {
+                    try
+                    {
+                        var asked = !IsHungAppWindow(p.MainWindowHandle) && p.CloseMainWindow();
+                        if (!asked || !p.WaitForExit(10000)) { p.Kill(); p.WaitForExit(5000); }
+                        closed++;
+                    }
+                    catch (Exception) { }   // gone meanwhile
+                }
+            return closed;
+        }
+
+        [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr window);
+
+        /// <summary>
         /// The running processes: id and image path (Windows' own form, \Device\HarddiskVolumeN\...\x.exe), read without
         /// opening them nor building a Process for each. Performance audit 2026-11-05: Process.GetProcessesByName reads every
         /// thread of every process (~8 ms for 500 processes) and ran twice a second on the window's thread (presence, Discord):

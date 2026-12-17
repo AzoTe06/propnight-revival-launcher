@@ -25,8 +25,9 @@ namespace PropnightRevival
         public bool VoteNotify = true;      // a Windows notification when the vote starts, launcher not in front (1.65.23)
         public bool VoteSound = true;       // the group's map vote starting plays a sound (1.65.17), Settings › Game switch
         public bool MessageSound = true;    // a friend's message plays a sound (1.65.1), Settings › Launcher switch; invites and friend requests too
-        public static readonly string[] Themes = { "red", "blue", "violet", "orange", "green", "light" };
-        public string Theme = "red";        // the launcher's colours (Settings › Launcher › Theme): red, blue, violet, orange, green, light
+        public static readonly string[] Themes = { "red", "blue", "violet", "orange", "green", "light", "xmas" };
+        public string Theme = "red";        // the launcher's colours (Settings › Launcher › Theme): red, blue, violet, orange, green, light, xmas
+        public bool XmasOffered;            // the Christmas theme was put on once (December 2026); then the player's choice
         public int SoundVolume = 80;        // the launcher's sounds, 0-100 % (Settings › Launcher › Sounds, Sounds.cs)
         public string RecentEmojis;         // the chat's emoji picker: the last ones used, newest first, separated by spaces
         public bool DirectX11;              // start the game with -dx11 (Settings > Game): for a graphics card that crashes in DirectX 12
@@ -85,6 +86,7 @@ namespace PropnightRevival
                 if (d.ContainsKey("SoundVolume")) s.SoundVolume = (int)Math.Max(0, Math.Min(100, d.Long("SoundVolume")));
                 s.RecentEmojis = d.Str("RecentEmojis");
                 if (Themes.Contains(d.Str("Theme"))) s.Theme = d.Str("Theme");
+                s.XmasOffered = d.Bool("XmasOffered");
                 if (d.ContainsKey("OverlayNotifyOnline")) s.OverlayNotifyOnline = d.Bool("OverlayNotifyOnline");
                 if (d.ContainsKey("OverlayNotifyInvites")) s.OverlayNotifyInvites = d.Bool("OverlayNotifyInvites");
                 s.OverlayTimer = d.Bool("OverlayTimer");
@@ -109,7 +111,7 @@ namespace PropnightRevival
             {
                 ["GameRoot"] = GameRoot, ["Username"] = Username, ["SteamId"] = SteamId,
                 ["ProtectedToken"] = ProtectedToken, ["SaveOwner"] = SaveOwner, ["HashCache"] = HashCache, ["Dlc"] = Dlc, ["DlcSeen"] = DlcSeen,
-                ["BetaCode"] = BetaCode, ["TestVersion"] = TestVersion, ["TestPick"] = TestPick ?? "", ["LeftBeta"] = LeftBeta, ["GameBuild"] = GameBuild, ["GameVersion"] = GameVersion ?? "", ["DiscordPresence"] = DiscordActivity, ["DiscordShowLevel"] = DiscordShowLevel, ["MessageSound"] = MessageSound, ["VoteSound"] = VoteSound, ["VoteNotify"] = VoteNotify, ["SoundVolume"] = SoundVolume, ["RecentEmojis"] = RecentEmojis ?? "", ["Theme"] = Theme ?? "red",
+                ["BetaCode"] = BetaCode, ["TestVersion"] = TestVersion, ["TestPick"] = TestPick ?? "", ["LeftBeta"] = LeftBeta, ["GameBuild"] = GameBuild, ["GameVersion"] = GameVersion ?? "", ["DiscordPresence"] = DiscordActivity, ["DiscordShowLevel"] = DiscordShowLevel, ["MessageSound"] = MessageSound, ["VoteSound"] = VoteSound, ["VoteNotify"] = VoteNotify, ["SoundVolume"] = SoundVolume, ["RecentEmojis"] = RecentEmojis ?? "", ["Theme"] = Theme ?? "red", ["XmasOffered"] = XmasOffered,
                 ["EmailAnnounced"] = EmailPrompted, ["BugsSeen"] = BugsSeen, ["CheatsSeen"] = CheatsSeen,
                 ["DirectX11"] = DirectX11, ["MinimizeOnPlay"] = MinimizeOnPlay, ["Language"] = Language,
                 ["OverlayNotifyOnline"] = OverlayNotifyOnline, ["OverlayNotifyInvites"] = OverlayNotifyInvites, ["OverlayTimer"] = OverlayTimer, ["OverlayRight"] = OverlayRight, ["OverlayFps"] = OverlayFps, ["OverlayCast"] = OverlayCast,
@@ -156,6 +158,14 @@ namespace PropnightRevival
             var sha = Hash.Sha256File(path, progress);
             HashCache[path] = new Dictionary<string, object> { ["stamp"] = stamp, ["sha256"] = sha };
             return sha;
+        }
+
+        /// <summary>A file the launcher just wrote and checked (download, rebuild): its SHA-256 known without reading it again
+        /// (2026-11-29: reading a rebuilt 4 GB pak again froze the launcher ~20 s after each one).</summary>
+        public void RememberSha256(string path, string sha)
+        {
+            var info = new FileInfo(path);
+            HashCache[path] = new Dictionary<string, object> { ["stamp"] = $"{info.Length}:{info.LastWriteTimeUtc.Ticks}", ["sha256"] = sha };
         }
     }
 }
