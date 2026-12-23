@@ -117,6 +117,9 @@ TEST_ONLY_FILES += ["Propnight/Binaries/Win64/Mods/PropnightLocalMap/Scripts/int
 # (carol bells) as an addon to MusicUI.bank (tools/fmod/ezaddon.py; launcher 2.0.54+ applies addons to any bank)
 FILES += ["Propnight/Content/Paks/Propnight-WindowsNoEditor_RevivalXmasMenu_P.pak",
                     "Propnight/Content/FMOD/desktop/MusicUI.bank.ezaddon"]
+# The old propmachine's sounds on the 2021 / May 2022 maps (2026-12-19, tools/fmod/event_bank.py; played by RevivalFixes,
+# old_machine_sounds.py, which lists them in BankLookup)
+FILES += [f"Propnight/Content/FMOD/desktop/{n}.bank" for n in ("RevivalOldMachine", "RevivalOldMachine2021")]
 # map intros (loading videos) of classic maps, picked by fixes.lua (2026-12-13)
 FILES += ["Propnight/Content/Movies/Fantasticville_Intro.mp4", "Propnight/Content/Movies/FarmNight_Intro.mp4"]
 FILES += ["Propnight/Binaries/Win64/Mods/PropnightLocalMap/Scripts/teamgen.lua"]
@@ -464,6 +467,9 @@ LIVE = None   # read once per run: --diag publishes the map channel after the di
 PUBLIC_PAKS = None   # the sha256 of the public manifest's paks (live_manifests)
 
 
+PUBLIC_FILES = None   # {path: sha256} of the public release (live_manifests)
+
+
 def live_manifests():
     """The manifests players were on when this run started (public, test, diagnostic); a channel not reachable is left
     out. Read once: read again for the map channel, the diagnostic manifest just published counted the new paks as on the
@@ -479,12 +485,32 @@ def live_manifests():
             with urllib.request.urlopen(req, timeout=20) as r:
                 out.append(json.loads(r.read()))
             if not folder:
-                global PUBLIC_PAKS
+                global PUBLIC_PAKS, PUBLIC_FILES
+                PUBLIC_FILES = {e["path"]: e["sha256"] for e in out[-1]["files"]}
                 PUBLIC_PAKS = {e["sha256"] for e in out[-1]["files"] if e["path"].endswith(".pak")}
         except Exception as e:
             print(f"(recipes: {folder or 'public'} manifest not read: {e})")
     LIVE = out
     return out
+
+
+BIG_PAK = 200 * 1000 * 1000
+BIG_OK = set()   # --big-pak: the names the user agreed to
+
+
+def check_big_paks(entries):
+    """Stops when a big pak is not the public release's: every player would rebuild or download GBs (2026-12-19, the user:
+    \"at least the 15th time\"). The changed files go in a small pak above it (FROZEN, or a _N_P fix pak)."""
+    live_manifests()
+    if PUBLIC_FILES is None:
+        raise SystemExit("big paks: the public manifest was not read, nothing to compare with: run again")
+    bad = [e for e in entries if e["path"].endswith(".pak") and e["size"] >= BIG_PAK and PUBLIC_FILES.get(e["path"]) != e["sha256"]
+           and Path(e["path"]).name not in BIG_OK
+           and (e["path"] in PUBLIC_FILES or "RevivalMap_" not in e["path"])]   # (a community map not public yet: new for all)
+    if bad:
+        raise SystemExit("big paks: STOPPED, not the public release's:\n" + "\n".join(
+            f"  {Path(e['path']).name} ({e['size'] / 1e6:.0f} MB)" for e in bad) +
+            "\nPut the changed files in a small pak (docs/PAKS.md, Frozen big paks). Only with the user's yes: --big-pak NAME")
 
 
 def rebuild_recipes(entries, cache):
@@ -512,7 +538,9 @@ def rebuild_recipes(entries, cache):
         src = SOURCE.get(e["path"], GAME / e["path"])
         # never the pak itself (published on another channel first: nobody updating has it)
         sources = [x for x in live if x[1] != e["sha256"]]
-        if REBUILD_ONLY:   # only files the launcher can download when the player does not have them
+        # only files the launcher can download when the player does not have them (a pak whole on R2 has its delta for that:
+        # every source counts, or the testers downloaded 5 GB of a pak they had under another sha, 2026-12-19)
+        if REBUILD_ONLY and e["sha256"] not in r2_shas():
             sources = [x for x in sources if x[1] in r2_shas()]
         # a part in no public pak also goes in the delta: a player back from the public channel has only those (bug 406:
         # 10 MB found only in the new CustomSchool and an old 4.1 GB pak, the old pak downloaded whole)
@@ -610,6 +638,14 @@ LAYOUT = [   # (target, parts low to high priority, a later part's copy wins)
                                            P_ + "RevivalKeymasterHunter_24_P.pak", P_ + "RevivalKeymasterUI_25_P.pak",
                                            P_ + "RevivalKeymasterFix_27_P.pak"], True),
 ]
+# Groups frozen at the pak the public release has (2026-12-19, the user: a few MB changed in a year's fix pak made every
+# player rebuild 7.4 GB): that very pak is published again (modpak/frozen, its sha256 here), and every file of the group
+# that changed since goes in a small pak above the packs (28 / 29: over Keymaster's 27, under the breakables' 30).
+# A new base only when the update pak has grown big: copy the public pak to modpak/frozen and change its sha256.
+FROZEN = {
+    P_ + "RevivalClassic2021Fix_14_P.pak": ("96087e43eeb383b7b56230858764f4d76e9429c30cbbfd950479608dccc6e0e0", P_ + "RevivalClassic2021Update_28_P.pak"),
+    P_ + "RevivalClassic2022Fix_15_P.pak": ("8137b0c9482ba30439d5d95575a5e5f1c351663968f7a4153cdc306ab13d068c", P_ + "RevivalClassic2022Update_29_P.pak"),
+}
 PROPS_DATA = "propnight/content/blueprints/propdata/propsdata"
 # Keymaster's fix pak's own PropSoundManager (keymaster_dlc.py prop_music_host, 4v4 music) starts from the fixes pak's:
 # the fixes pak's copy it was built on (unchanged since 2026-10-31). Another one: rebuild keymaster_dlc.py ui-stage.
@@ -617,6 +653,7 @@ KM_PROP_SOUND = ("Propnight/Content/Characters/Blueprints/Survivor/Shoot/PropSou
                  {"uasset": "57d41b640cfc8687923c70ac775034d6c36ff1e2cb0c0f6fcd317300a4ad3843",
                   "uexp": "ec5697a1ce75f689e189f11ae4286a9e980212b695ab2671b8c65e3073c4494c"})
 MERGED = REVIVAL / "modpak/merged"
+FROZEN_DIR = REVIVAL / "modpak/frozen"
 KIT_BREAKABLES = Path(os.environ.get("PN_KIT_PATH", r"C:/Unreal Engine/Projects/PropnightModkit")) / "ImportCache"
 
 
@@ -640,7 +677,7 @@ def layout(entries, cache):
 
     def source(path):
         src = Path(SOURCE.get(path, GAME / path))
-        return GAME / path if MERGED in src.parents else src   # (a second manifest of the run: the part as built)
+        return GAME / path if {MERGED, FROZEN_DIR} & set(src.parents) else src   # (a second manifest of the run: the part as built)
 
     def unpack(pak, into):
         subprocess.run([repak, "-a", KEY, "unpack", "-q", "-o", str(into), str(pak)], check=True, capture_output=True)
@@ -766,8 +803,25 @@ def layout(entries, cache):
         files = {rel: d / rel for rel in hashes}
         return files, {files[rel]: h for rel, h in hashes.items()}
 
+    def frozen_hashes(target):
+        """(the frozen pak, {its files: sha256}), the hashes kept beside the cache"""
+        want, _ = FROZEN[target]
+        pak = FROZEN_DIR / Path(target).name
+        if not pak.is_file() or sha256_of(pak, cache) != want:
+            raise SystemExit(f"layout: {pak} is not the frozen pak (download it from the public release: files/{want})")
+        done = CACHE / "frozen" / f"{want}.json"
+        if not done.is_file():
+            into = work / "_frozen"
+            files = unpack(pak, into)
+            hashed = shas(files.values())
+            done.parent.mkdir(parents=True, exist_ok=True)
+            done.write_text(json.dumps({rel: hashed[f] for rel, f in files.items()}), encoding="utf-8")
+            shutil.rmtree(into)
+        return pak, json.loads(done.read_text(encoding="utf-8"))
+
     def merge(target, parts, override, top, out):
-        """the parts as one pak at out, each file checked: in one part only unless override, its winner unchanged"""
+        """the parts as one pak at out, each file checked: in one part only unless override, its winner unchanged
+        (a frozen group: only the files that are not the frozen pak's)"""
         stage = work / Path(target).stem
         stage.mkdir(parents=True)
         want = {}
@@ -800,6 +854,22 @@ def layout(entries, cache):
                 else:
                     f.replace(dst)
             shutil.rmtree(one, ignore_errors=True)
+        if target in FROZEN:
+            _, base = frozen_hashes(target)
+            lost = [rel for rel in base if rel not in want]
+            if lost:
+                raise SystemExit(f"layout: {Path(target).name}: {len(lost)} file(s) of the frozen pak are no longer in the group "
+                                 f"(an update pak cannot take them off): {', '.join(lost[:5])}")
+            for rel in [rel for rel, h in want.items() if base.get(rel) == h]:
+                (stage / rel).unlink()
+                del want[rel]
+            if not want:
+                raise SystemExit(f"layout: {Path(target).name}: nothing changed since the frozen pak: take it out of FROZEN's update")
+            high = pak_order(out.name)
+            checks = [(o, rel) for rel in want for o in owners.get(rel, []) if o not in parts and top < pak_order(Path(o).name) <= high]
+            for (o, rel), h in zip(checks, pool.map(lambda c: content(*c), checks)):
+                if h != want[rel]:
+                    raise SystemExit(f"layout: {rel}: {out.name} would hide {Path(o).name}'s copy")
         subprocess.run([repak, "pack", "--version", "V11", "--compression", "Zlib", "--mount-point", "../../../", "-q", str(stage)], check=True)
         shutil.rmtree(stage)
         back = work / "_check"
@@ -818,14 +888,15 @@ def layout(entries, cache):
         if len(found) != len(parts):
             raise SystemExit(f"layout: {Path(target).name}: not every part is published")
         top = pak_order(Path(target).name)
-        out = MERGED / f"{Path(target).stem}.pak"
+        frozen = FROZEN.get(target)
+        out = MERGED / Path(frozen[1] if frozen else target).name
         # its parts, and the other paks holding one of their files (the winners' check looks at them)
         # (only those between the lowest part and the group's number: a map pak below a pack shares its files without
         # changing its winners; counting it, each map cook made the classic pack again, 2026-12-08)
         low = min(pak_order(Path(p).name) for p in parts)
         near = sorted(o for o in {o for part in parts for f in listed[part] for o in owners[f]} - {BREAKABLES_PAK}
-                      if o in parts or low < pak_order(Path(o).name) <= top)
-        key = key_of("layout-1", target, parts, override, PROPS_DATA, {o: sha256_of(paks[o], cache) for o in near})
+                      if o in parts or low < pak_order(Path(o).name) <= (pak_order(out.name) if frozen else top))
+        key = key_of("layout-1", target, parts, override, PROPS_DATA, {o: sha256_of(paks[o], cache) for o in near}, *(frozen or ()))
         if kept(out, key):
             print(f"layout: {out.name}: unchanged since its last build (its parts and the other paks the same)")
         else:
@@ -836,8 +907,16 @@ def layout(entries, cache):
         entry.update(path=target, size=out.stat().st_size, sha256=sha256_of(out, cache), large=False)
         entry.pop("assemble", None)
         SOURCE[target] = out
+        new = [entry]
+        if frozen:
+            base = frozen_hashes(target)[0]
+            SOURCE[target], SOURCE[frozen[1]] = base, out
+            new.append(dict(entry, path=frozen[1]))
+            entry.update(size=base.stat().st_size, sha256=frozen[0])
+            print(f"layout: {base.name}: the public release's own pak; its changes in {out.name} ({out.stat().st_size / 1e6:.1f} MB)")
         rest = [e for e in entries if e["path"] not in parts]
-        rest.insert(min(at, len(rest)), entry)
+        at = min(at, len(rest))
+        rest[at:at] = new
         entries = rest
         EXTRA_REMOVED.extend(p for p in parts if p != target)
     pool.shutdown()
@@ -920,6 +999,7 @@ def build(test=False, maps=False):
         entries = dedup(entries, cache)
     if LAYOUT_TEST:   # every channel since the Winter Update (2026-12-14)
         entries = layout(entries, cache)
+    check_big_paks(entries)
     rebuild_recipes(entries, cache)
     dlc = []
     for pack in DLC:
@@ -1115,6 +1195,64 @@ def quick(paths, folder):
     return manifest["version"]
 
 
+# Rollback (2026-12-23, the user: "publish to public with a way back to today's stable version"): before a public
+# release, the live public manifest is saved in release/rollback/ (save_rollback); prune keeps every file a saved
+# manifest names. `release.py --rollback release/rollback/public-<version>.json` publishes it again as the public
+# manifest: new version and date, today's patch notes, the live launcher kept (the launcher never goes back: an older
+# one is not offered), signed again. Nothing is uploaded: its files are on R2 already.
+ROLLBACK = HERE / "rollback"
+
+
+def rollback_files():
+    used = set()
+    for f in ROLLBACK.glob("public-*.json") if ROLLBACK.is_dir() else []:
+        m = json.loads(f.read_text(encoding="utf-8"))
+        used |= {"files/" + e["sha256"] for e in m["files"]}
+        used |= {"files/" + e["assemble"]["sha256"] for e in m["files"] if "assemble" in e}
+        used |= {"files/" + e["assemble"]["delta"]["sha256"] for e in m["files"] if "delta" in e.get("assemble", {})}
+        used |= {"files/" + sha for e in m["files"] for sha in e.get("assemble", {}).get("keep", [])}
+        used |= {"files/" + mp["image"]["sha256"] for pack in m.get("dlc", []) for mp in pack["maps"] if mp.get("image")}
+        if "launcher" in m:
+            used.add("files/" + m["launcher"]["sha256"])
+    return used
+
+
+def save_rollback():
+    m = public_manifest()
+    ROLLBACK.mkdir(exist_ok=True)
+    f = ROLLBACK / f"public-{m['version']}.json"
+    if not f.exists():
+        f.write_text(json.dumps(m, indent=2), encoding="utf-8")
+    print(f"rollback point: {f.relative_to(REVIVAL)}")
+    return f
+
+
+def rollback(path):
+    old = json.loads(Path(path).read_text(encoding="utf-8"))
+    s3, cfg = r2_client()
+    missing = sorted(k for k in rollback_files() if not head_ok(s3, cfg, k))
+    if missing:
+        raise SystemExit(f"rollback: {len(missing)} file(s) of the saved manifests are not on R2 any more, e.g. {missing[0]}")
+    live = public_manifest()
+    old["launcher"] = live["launcher"]
+    old["version"] = datetime.now(timezone.utc).strftime("%Y.%m.%d-%H%M")
+    old["created"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    old["notes"] = patch_notes()
+    data = json.dumps(old, indent=2).encode()
+    (HERE / "out/manifest.json").write_bytes(data)
+    (HERE / "out/manifest.sig").write_bytes(base64.b64encode(sign(data)))
+    put_manifest(data, "")
+    return old["version"]
+
+
+def head_ok(s3, cfg, key):
+    try:
+        s3.head_object(Bucket=cfg["bucket"], Key=key)
+        return True
+    except s3.exceptions.ClientError:
+        return False
+
+
 def prune():
     """R2 holds every file ever published (files/<sha256>): those that no channel's live manifest (public, test,
     diagnostic) names any more are deleted (2026-10-28: the bucket went past the 10 GB of R2's free tier). media/ is
@@ -1135,6 +1273,7 @@ def prune():
         if "launcher" in m:
             used.add("files/" + m["launcher"]["sha256"])
         used |= {"files/" + mp["image"]["sha256"] for pack in m.get("dlc", []) for mp in pack["maps"] if mp.get("image")}
+    used |= rollback_files()
     objects, token = [], None
     while True:
         r = s3.list_objects_v2(Bucket=cfg["bucket"], **({"ContinuationToken": token} if token else {}))
@@ -1159,7 +1298,13 @@ def main():
     ap.add_argument("--hold", nargs="+", default=[], metavar="PATH", help="keep these files (or \"launcher\") at the public release's version")
     ap.add_argument("--files", nargs="+", default=[], metavar="PATH",
                     help="alone (public) or with --beta / --diag: only these files (game-relative, no pak; \"launcher\": launcher/dist) changed in the channel's live manifest")
+    ap.add_argument("--big-pak", nargs="+", default=[], metavar="NAME", help="let these big paks change (the user said yes: every player rebuilds them)")
+    ap.add_argument("--rollback", metavar="FILE", help="publish a saved public manifest (release/rollback/) as the public one again")
     args = ap.parse_args()
+    if args.rollback:
+        print(f"public: version {rollback(args.rollback)} published (files of {Path(args.rollback).name}, launcher kept)")
+        return
+    BIG_OK.update(args.big_pak)
     if args.files:
         # alone: the public release (2026-12-14: a one-Lua fix to public took 20 minutes in full); no pak, nothing else
         if args.maps or args.pre_public or args.hold or args.dry_run:
@@ -1167,6 +1312,7 @@ def main():
         folders = ([("beta", f"beta-{beta_code()}/")] if args.beta else []) + ([("diag", f"beta-{beta_code(DIAG_CODE, 'diag-')}/")] if args.diag else [])
         if not (args.beta or args.diag):
             folders = [("public", "")]
+            save_rollback()
         if args.diag and MAPS_CODE.exists():
             folders.append(("map test", f"beta-{beta_code(MAPS_CODE, 'diag-maps-')}/"))
         for name, folder in folders:
@@ -1210,6 +1356,7 @@ def main():
             upload(manifest, data, f"beta-{code}")
             print(f"published to the test channel (launcher Settings > Test channel, code: {code})")
         else:
+            save_rollback()
             upload(manifest, data)
             print(f"published: {BASE_URL}manifest.json")
         prune()

@@ -11,7 +11,7 @@
     <RootNamespace>PropnightRevival</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>2.0.130</Version>
+    <Version>2.0.131</Version>
     <Product>Propnight Revival Launcher</Product>
     <!-- the file's details (Properties > Details): who makes it and what it is -->
     <Company>Propnight Revival</Company>
